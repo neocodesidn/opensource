@@ -128,5 +128,5 @@ Periksa alur nyata di domain utama setelah kredensial aktif.
 - [Region Vercel](https://vercel.com/docs/regions) dan [region Neon](https://neon.com/docs/introduction/regions)
 - [Cache CDN Vercel](https://vercel.com/docs/caching/cdn-cache) dan [Neon Scale to Zero](https://neon.com/docs/introduction/scale-to-zero)
 - [Driver serverless Neon](https://neon.com/docs/serverless/serverless-driver) dan [GitHub OAuth Apps](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)
-- [Discord](https://docs.discord.com/developers/resources/guild), [WhatsApp Cloud API](https://developers.facebook.com/documentation/business-messaging/whatsapp/overview/) dan [Telegram Bot API](https://core.telegram.org/bots/api)
+- [Discord](https://docs.discord.com/developers/resources/guild), [WhatsApp Cloud API](https://developers.facebook.com/documentation/business-messaging/whatsapp/overview/) dan [Telegram Bot API](https://core.telegram.org/bots/api) 
 
