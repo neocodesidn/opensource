@@ -476,3 +476,50 @@ fieldset {
     min-height: 38px;
   }
 }
+
+.brandCustom {
+  max-width: min(20vw, 230px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+.reportBox {
+  padding: 24px 0 0;
+}
+.reportBox > button {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--text);
+}
+.reportBox > form {
+  display: grid;
+  gap: 18px;
+  padding: 24px;
+  max-width: 680px;
+}
+.reportBox .actions {
+  justify-content: flex-end;
+}
+@media (max-width: 600px) {
+  .brandCustom {
+    max-width: 30vw;
+  }
+}
+
+.meta {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.tag,
+.intro,
+.reviewrow,
+.credits,
+.account,
+footer a {
+  overflow-wrap: anywhere;
+}
+.brand img {
+  object-fit: contain;
+}

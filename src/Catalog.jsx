@@ -11,18 +11,25 @@ import {
   LayoutGrid,
   Users,
   FolderSearch,
+  BadgeCheck,
 } from 'lucide-react'
 import { prepareDetail } from './api.js'
-import { categories } from './model.js'
+import { categoryName } from './options.js'
 import { Glyph, Avatar, covers } from './Icons.jsx'
 
-export function Header({ page, dark, toggle }) {
+export function Header({ page, dark, toggle, site }) {
   return (
     <header>
       <div className="wrap top">
-        <a className="brand" href="#katalog" aria-label="KodeKita">
-          <img src="/favicon.svg" width="38" height="38" alt="" />
-          Kode<span>Kita</span>
+        <a className="brand" href="#katalog" aria-label={site.name}>
+          <img src={site.logo || '/favicon.svg'} width="38" height="38" alt="" />
+          {site.name === 'KodeKita' ? (
+            <>
+              Kode<span>Kita</span>
+            </>
+          ) : (
+            <strong className="brandCustom">{site.name}</strong>
+          )}
         </a>
         <nav aria-label="Menu utama">
           {[
@@ -135,24 +142,30 @@ export function Hero({ page, term, setTerm, input, creator }) {
     </section>
   )
 }
-export function Filters({ filter, setFilter, sort, setSort }) {
+export function Filters({ filter, setFilter, sort, setSort, site, used }) {
   return (
     <div className="filters">
       <div className="chips" aria-label="Kategori">
-        {['Semua', ...categories].map((name) => (
-          <button
-            key={name}
-            className={'chip' + (filter === name ? ' selected' : '')}
-            aria-pressed={filter === name}
-            onClick={(e) => {
-              setFilter(name)
-              e.currentTarget.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
-            }}
-          >
-            <Glyph name={name} />
-            {name}
-          </button>
-        ))}
+        {['Semua', ...site.categories.filter((c) => c.active || used.has(c.key)).map((c) => c.key)].map(
+          (name) => (
+            <button
+              key={name}
+              className={'chip' + (filter === name ? ' selected' : '')}
+              aria-pressed={filter === name}
+              onClick={(e) => {
+                setFilter(name)
+                e.currentTarget.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'nearest',
+                  inline: 'nearest',
+                })
+              }}
+            >
+              <Glyph name={name} />
+              {categoryName(site, name)}
+            </button>
+          ),
+        )}
       </div>
       <label className="sort">
         <SlidersHorizontal size={16} />
@@ -178,7 +191,7 @@ const colors = {
 export function Meta({ item }) {
   return (
     <div className="meta">
-      <span className={'tag tag' + covers[item.category]}>{item.category}</span>
+      <span className={'tag tag' + (covers[item.category] ?? 5)}>{item.label || item.category}</span>
       <span className="lang">
         <i style={{ background: colors[item.language] || '#9581f6' }} />
         {item.language}
@@ -203,12 +216,12 @@ export function Save({ item, saved, save }) {
 export function Card({ item, saved, save, index }) {
   return (
     <article className="card">
-      <div className={'cover c' + covers[item.category]}>
+      <div className={'cover c' + (covers[item.category] ?? 5)}>
         <img
           className="scene"
           loading={index < 3 ? 'eager' : 'lazy'}
           alt=""
-          src={'/cover-' + covers[item.category] + '.webp'}
+          src={'/cover-' + (covers[item.category] ?? 5) + '.webp'}
           width="623"
           height="413"
         />
@@ -233,6 +246,7 @@ export function Card({ item, saved, save, index }) {
           <a className="author" href={'#kreator/' + encodeURIComponent(item.author)}>
             <Avatar name={item.author} />
             {item.author}
+            {item.verified && <BadgeCheck size={16} color="var(--accent)" aria-label="Terverifikasi" />}
           </a>
           <span title="Lisensi">
             <Scale size={16} />
@@ -248,7 +262,8 @@ export function Creators({ rows, term }) {
   rows.forEach((x) => {
     let info = creators.get(x.author) || { count: 0, tags: new Set(), demo: x.demo }
     info.count++
-    info.tags.add(x.category)
+    info.verified ||= x.verified
+    info.tags.add(x.label || x.category)
     creators.set(x.author, info)
   })
   const list = [...creators].filter(([name]) =>
@@ -259,7 +274,17 @@ export function Creators({ rows, term }) {
       {list.map(([name, data]) => (
         <a key={name} className="maker panel" href={'#kreator/' + encodeURIComponent(name)}>
           <Avatar name={name} size={62} />
-          <h2>{name}</h2>
+          <h2>
+            {name}
+            {data.verified && (
+              <BadgeCheck
+                size={18}
+                style={{ display: 'inline', marginLeft: 4, verticalAlign: 'middle' }}
+                color="var(--accent)"
+                aria-label="Terverifikasi"
+              />
+            )}
+          </h2>
           <span>
             {data.count} skrip{data.demo ? ' contoh' : ''}
           </span>

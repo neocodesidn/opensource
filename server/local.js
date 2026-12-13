@@ -2,8 +2,10 @@
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
 import { catalog } from './catalog.js'
+import { migrateLocal } from './migrate-local.js'
 const db = new DatabaseSync('lokal.sqlite')
-db.exec(readFileSync('schema.sql', 'utf8'))
+const schema = readFileSync('schema.sql', 'utf8')
+migrateLocal(db, schema)
 export const middleware = async (req, res) => {
   try {
     const base = 'http://' + req.headers.host
@@ -14,12 +16,19 @@ export const middleware = async (req, res) => {
       headers: req.headers,
       body: parts.length ? Buffer.concat(parts) : undefined,
     })
-    const admin = process.env.LOCAL_ROLE !== 'creator'
+    const role = process.env.LOCAL_ROLE || 'owner'
+    const admin = role !== 'creator'
+    const owner = role === 'owner'
     const response = await catalog(request, {
       query: (s, v = []) => db.prepare(s).all(...v),
       origin: base,
       identity: () => ({
-        user: { id: admin ? 'local-1' : 'local-2', name: admin ? 'AdminLokal' : 'KreatorLokal', admin },
+        user: {
+          id: owner ? 'local-owner' : admin ? 'local-1' : 'local-2',
+          name: owner ? 'Neo' : admin ? 'AdminLokal' : 'KreatorLokal',
+          admin,
+          owner,
+        },
         provider: 'Lokal',
       }),
     })

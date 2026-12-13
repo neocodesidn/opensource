@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react'
 import { LoaderCircle, X } from 'lucide-react'
 import { findScripts } from './model.js'
+import { defaults, categoryName, dayOf } from './options.js'
 import { samples } from './samples.js'
 import { call, discardDetail } from './api.js'
 import { Header, Hero, Filters, Card, Creators, Empty } from './Catalog.jsx'
@@ -29,7 +30,8 @@ const decode = (s) => {
     return ''
   }
 }
-export default function App({ initial = [], showExamples = true }) {
+export default function App({ initial = [], showExamples = true, configuration = defaults }) {
+  const [site, setSite] = useState(configuration)
   const [path, setPath] = useState('katalog')
   const [loaded, setLoaded] = useState(false)
   const [raw, arg] = path.split('/')
@@ -58,10 +60,15 @@ export default function App({ initial = [], showExamples = true }) {
     const id = ++generation.current
     try {
       const rows = []
-      let cursor = ''
+      let cursor = '',
+        config
       do {
         const result = await call('list', null, cursor)
         if (generation.current !== id) return
+        if (result.site) {
+          config = result.site
+          setSite(config)
+        }
         rows.push(...result.items)
         if (!cursor && result.next) {
           setEntries((prev) => {
@@ -74,7 +81,7 @@ export default function App({ initial = [], showExamples = true }) {
       const unique = Array.from(new Map(rows.map((row) => [row.id, row])).values())
       setEntries(unique)
       setError(false)
-      store('catalog', { time: Date.now(), rows: unique })
+      store('catalog', { time: Date.now(), rows: unique, site: config })
     } catch {
       if (generation.current === id) setError(true)
     } finally {
@@ -83,7 +90,7 @@ export default function App({ initial = [], showExamples = true }) {
   }
   function changed(item) {
     discardDetail(item.id)
-    if (item.state === 'pending' || item.state === 'rejected') return
+
     generation.current++
     setLoaded(true)
     setEntries((prev) => {
@@ -92,7 +99,7 @@ export default function App({ initial = [], showExamples = true }) {
         const { id, title, author, category, stamp, license, language, description } = item
         next.unshift({ id, title, author, category, stamp, license, language, description })
       }
-      store('catalog', { time: Date.now(), rows: next })
+      store('catalog', { time: Date.now(), rows: next, site })
       return next
     })
   }
@@ -132,17 +139,48 @@ export default function App({ initial = [], showExamples = true }) {
       }
     }
     const data = read('catalog', null)
-    if (data && Date.now() - data.time < 90000 && Array.isArray(data.rows)) setEntries(data.rows)
+    if (data && Date.now() - data.time < 90000 && Array.isArray(data.rows)) {
+      setEntries(data.rows)
+      if (
+        data.site?.stamp &&
+        (!configuration.stamp || data.site.stamp >= configuration.stamp) &&
+        Array.isArray(data.site.categories) &&
+        Array.isArray(data.site.off)
+      )
+        setSite(data.site)
+    }
     setDark(!!read('dark', false))
     const bookmarks = read('saved', [])
     if (Array.isArray(bookmarks)) setSaved(bookmarks)
 
     route()
     refresh()
+    function resync() {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    function focusPage(event) {
+      if (event.persisted) refresh()
+    }
+    document.addEventListener('visibilitychange', resync)
+    window.addEventListener('pageshow', focusPage)
+    try {
+      const day = dayOf(),
+        prior = read('visit', null)
+      const id = prior?.day === day ? prior.id : crypto.randomUUID()
+      if (!sessionStorage.getItem('kk-hit-' + day)) {
+        store('visit', { id, day })
+        call('event', { kind: 'visit', id })
+          .then(() => sessionStorage.setItem('kk-hit-' + day, '1'))
+          .catch(() => {})
+      }
+    } catch {}
+
     window.addEventListener('hashchange', route)
     window.addEventListener('keydown', shortcut)
     return () => {
       generation.current++
+      document.removeEventListener('visibilitychange', resync)
+      window.removeEventListener('pageshow', focusPage)
       clearTimeout(timer.current)
       window.removeEventListener('hashchange', route)
       window.removeEventListener('keydown', shortcut)
@@ -151,9 +189,17 @@ export default function App({ initial = [], showExamples = true }) {
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
   }, [dark])
+  useEffect(() => {
+    document.title = site.name + ' · Katalog Skrip Open Source'
+    const icon = document.querySelector('link[rel=icon]')
+    if (icon) icon.href = site.logo || '/favicon.svg'
+  }, [site])
   const rows = useMemo(
-    () => (showExamples ? [...entries, ...samples] : entries),
-    [entries, showExamples],
+    () =>
+      (showExamples ? [...entries, ...samples.filter((s) => !site.off.includes(s.id))] : entries).map(
+        (x) => ({ ...x, label: categoryName(site, x.category) }),
+      ),
+    [entries, showExamples, site],
   )
   const list = useMemo(
     () =>
@@ -195,6 +241,25 @@ export default function App({ initial = [], showExamples = true }) {
     setSort('Terbaru')
     window.scrollTo(0, 0)
   }
+  if (site.maintenance)
+    return (
+      <div className="wrap interior">
+        <div className="panel empty stack">
+          <img src={site.logo || '/favicon.svg'} alt="" width={58} style={{ margin: 'auto' }} />
+          <h1>{site.name}</h1>
+          <h2>Dalam perawatan</h2>
+          <p>{site.message}</p>
+          <div>
+            <button className="button" onClick={refresh}>
+              Periksa kembali
+            </button>
+          </div>
+          <a className="textlink" href="/admin">
+            Masuk admin
+          </a>
+        </div>
+      </div>
+    )
   return (
     <div
       className="app"
@@ -203,6 +268,7 @@ export default function App({ initial = [], showExamples = true }) {
       }}
     >
       <Header
+        site={site}
         page={page === 'skrip' ? 'katalog' : page}
         dark={dark}
         toggle={() => {
@@ -222,15 +288,15 @@ export default function App({ initial = [], showExamples = true }) {
           >
             {page === 'skrip' ? (
               <Detail
-                key={arg}
+                key={arg + (site.off.includes(arg) ? '-hidden' : '')}
                 id={arg}
                 item={rows.find((r) => r.id === arg)}
                 back={lastList.current}
                 saved={saved.includes(arg)}
-                {...{ notify, save }}
+                {...{ notify, save, site }}
               />
             ) : (
-              <Upload path={arg} {...{ notify, changed, entries }} />
+              <Upload path={arg} {...{ notify, changed }} />
             )}
           </Suspense>
         ) : (
@@ -247,7 +313,11 @@ export default function App({ initial = [], showExamples = true }) {
               ) : (
                 <>
                   {!(page === 'tersimpan' && !saved.length) && (
-                    <Filters {...{ filter, sort, setSort }} setFilter={changeFilter} />
+                    <Filters
+                      used={new Set(rows.map((r) => r.category))}
+                      {...{ filter, sort, setSort, site }}
+                      setFilter={changeFilter}
+                    />
                   )}
                   {list.length ? (
                     <div className="grid">
@@ -273,7 +343,10 @@ export default function App({ initial = [], showExamples = true }) {
       </main>
       <footer>
         <div className="wrap">
-          <a href="#katalog">KodeKita</a>
+          <a href="#katalog">{site.name}</a>
+          <a href="/admin" className="textlink">
+            Panel admin
+          </a>
           <span>Katalog skrip open source Indonesia</span>
         </div>
       </footer>

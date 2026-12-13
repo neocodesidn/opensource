@@ -3,7 +3,9 @@ import { Copy, Check, BookOpen, CodeXml, Link2, Download, LoaderCircle, ChevronD
 import { docs } from './model.js'
 import { Meta, Save } from './Catalog.jsx'
 import { Avatar } from './Icons.jsx'
-import { getEntry } from './api.js'
+import { categoryName } from './options.js'
+import { Report } from './Report.jsx'
+import { getEntry, call } from './api.js'
 function CopyButton({ text, notify, link }) {
   const [done, setDone] = useState(false)
   async function copy() {
@@ -130,7 +132,7 @@ export function Guide({ entry, notify }) {
     </div>
   )
 }
-export default function Detail({ id, item, back, saved, save, notify }) {
+export default function Detail({ id, item, back, saved, save, notify, site }) {
   const [entry, setEntry] = useState(null)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
@@ -152,6 +154,7 @@ export default function Detail({ id, item, back, saved, save, notify }) {
   const download = async () => {
     try {
       ;(await import('./files.js')).download(entry)
+      call('event', { kind: 'download', id: entry.id }).catch(() => {})
     } catch {
       notify('Gagal menyiapkan ZIP. Coba lagi.')
     }
@@ -173,13 +176,14 @@ export default function Detail({ id, item, back, saved, save, notify }) {
       {view && (
         <div className="intro">
           <div>
-            <Meta item={view} />
+            <Meta item={{ ...view, label: categoryName(site, view.category) }} />
             <h1>{view.title}</h1>
             <p>{view.description}</p>
             <div className="credits">
               <a className="author" href={'#kreator/' + encodeURIComponent(view.author)}>
                 <Avatar name={view.author} />
                 {view.author}
+                {view.verified ? ' ✓' : ''}
               </a>
               <a
                 href={'https://spdx.org/licenses/' + view.license + '.html'}
@@ -206,7 +210,10 @@ export default function Detail({ id, item, back, saved, save, notify }) {
           {error} <button onClick={() => setRetry((n) => n + 1)}>Coba lagi</button>
         </div>
       ) : entry ? (
-        <Guide entry={entry} notify={notify} />
+        <>
+          <Guide entry={entry} notify={notify} />
+          <Report key={entry.id} entry={entry} notify={notify} />
+        </>
       ) : (
         <div className="wait">
           <LoaderCircle className="spin" />

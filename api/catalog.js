@@ -15,6 +15,11 @@ export default {
     }
     const access = auth(process.env)
     const query = (q, v) => connect(process.env.DATABASE_URL)(q, v)
-    return catalog(request, { query, identity: () => access.identity(request), origin: access.origin })
+    return catalog(request, {
+      query,
+      identity: () => access.identity(request),
+      origin: access.origin,
+      examplesOn: process.env.VITE_SHOW_EXAMPLES !== 'false',
+    })
   },
 }

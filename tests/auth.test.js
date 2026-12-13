@@ -47,6 +47,31 @@ test('Simulasi GitHub OAuth memeriksa state, PKCE, sesi, admin, dan logout', asy
   assert.deepEqual(identity(request).user, { id: '123', name: 'Dewi', admin: true })
   assert.equal(auth({ ...opts, ADMIN_GITHUB_IDS: '124' }).identity(request).user.admin, false)
   assert.equal(identity(new Request(origin, { headers: { cookie: session + 'x' } })).user, null)
+  const ownerAuth = auth({ ...opts, ADMIN_GITHUB_IDS: '', OWNER_GITHUB_ID: '123' })
+  assert.equal(ownerAuth.identity(request).user.owner, true)
+  const start = await ownerAuth.handle(new Request(origin + '/api/auth?mode=login&return=admin'))
+  const nonce = new URL(start.headers.get('location')).searchParams.get('state')
+  const adminPage = await ownerAuth.handle(
+    new Request(origin + '/api/auth?code=contoh&state=' + nonce, {
+      headers: { cookie: start.headers.get('set-cookie').split(';')[0] },
+    }),
+  )
+  assert.equal(adminPage.headers.get('location'), origin + '/admin')
+  for (const [target, path] of [
+    ['skrip/wa-reply', '/#skrip/wa-reply'],
+    ['https://luar.example', '/#unggah'],
+  ]) {
+    const start = await handle(
+      new Request(origin + '/api/auth?mode=login&return=' + encodeURIComponent(target)),
+    )
+    const nonce = new URL(start.headers.get('location')).searchParams.get('state')
+    const callback = await handle(
+      new Request(origin + '/api/auth?code=contoh&state=' + nonce, {
+        headers: { cookie: start.headers.get('set-cookie').split(';')[0] },
+      }),
+    )
+    assert.equal(callback.headers.get('location'), origin + path)
+  }
   const out = await handle(
     new Request(origin + '/api/auth?mode=logout', {
       method: 'POST',

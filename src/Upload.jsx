@@ -11,6 +11,7 @@ import {
 import { categories, languages, licenses, validate, docs, checkFiles } from './model.js'
 import { call } from './api.js'
 import { Guide } from './Detail.jsx'
+import { defaults, categoryName, states, roles } from './options.js'
 import { Avatar } from './Icons.jsx'
 const initial = () => ({
   title: '',
@@ -23,15 +24,16 @@ const initial = () => ({
   ...Object.fromEntries(docs.map(([key]) => [key, ''])),
 })
 const tabs = ['Informasi', 'Kode', 'Panduan', 'Pratinjau']
-const statusName = { public: 'Terbit', pending: 'Menunggu tinjauan', rejected: 'Ditolak' }
-function Select({ title, items, value, onChange }) {
+function Select({ title, items, value, onChange, display = (v) => v }) {
   return (
     <label className="field">
       {title}
       <span className="pick">
         <select value={value} onChange={(e) => onChange(e.target.value)}>
           {items.map((s) => (
-            <option key={s}>{s}</option>
+            <option key={s} value={s}>
+              {display(s)}
+            </option>
           ))}
         </select>
         <ChevronDown />
@@ -39,8 +41,17 @@ function Select({ title, items, value, onChange }) {
     </label>
   )
 }
-function Editor({ session, done, notify }) {
-  const [form, setForm] = useState(initial)
+export function Editor({ session, done, notify, existing = null, copy = null }) {
+  const cfg = session.site || defaults
+  const choices = cfg.categories
+    .filter((c) => c.active || c.key === existing?.category)
+    .map((c) => c.key)
+  const [form, setForm] = useState(() => ({
+    ...initial(),
+    category: choices[0],
+    ...(existing || copy || {}),
+    agree: false,
+  }))
   const [step, setStep] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -59,11 +70,15 @@ function Editor({ session, done, notify }) {
     )
   }
   useEffect(() => {
-    if (!user) return
+    if (!user || existing || copy || session.scripts) return
     try {
       const draft = JSON.parse(sessionStorage.getItem('kk-draft') || 'null')
       if (draft) {
-        setForm({ ...draft, agree: false })
+        setForm({
+          ...draft,
+          category: choices.includes(draft.category) ? draft.category : choices[0],
+          agree: false,
+        })
         setRestored(true)
         sessionStorage.removeItem('kk-draft')
       }
@@ -83,7 +98,7 @@ function Editor({ session, done, notify }) {
         if (form.title.trim().length < 3) throw Error('Tulis judul minimal 3 karakter.')
         if (form.description.trim().length < 20) throw Error('Tulis deskripsi minimal 20 karakter.')
         if (target >= 2) checkFiles(form.files)
-        if (target === 3) validate(form)
+        if (target === 3) validate(form, choices, cfg.limitKB)
       }
       setError('')
       setStep(target)
@@ -125,8 +140,8 @@ function Editor({ session, done, notify }) {
     setBusy(true)
     setError('')
     try {
-      validate(form)
-      const row = await call('submit', form)
+      validate(form, choices, cfg.limitKB)
+      const row = await call(existing ? 'edit' : 'submit', form)
       done(row)
     } catch (e) {
       setError(e.message)
@@ -149,6 +164,12 @@ function Editor({ session, done, notify }) {
           </button>
         ))}
       </div>
+      {existing && !user?.admin && (
+        <p className="info" style={{ marginBottom: 16 }}>
+          Setelah dikirim, revisi akan masuk antrean. Versi sebelumnya hilang dari katalog sampai revisi
+          disetujui.
+        </p>
+      )}
       {!user && (
         <div className="info" style={{ marginBottom: 20 }}>
           {login ? (
@@ -191,7 +212,8 @@ function Editor({ session, done, notify }) {
             </label>
             <Select
               title="Kategori"
-              items={categories}
+              items={choices}
+              display={(v) => categoryName(cfg, v)}
               value={form.category}
               onChange={(s) => update('category', s)}
             />
@@ -234,8 +256,8 @@ function Editor({ session, done, notify }) {
               <CloudUpload size={28} />
               <b>Pilih berkas kode atau satu ZIP</b>
               <span className="small">
-                Maks. 50 berkas teks UTF-8, total 512 KiB setelah diekstrak. Pilihan baru mengganti kode
-                di bawah.
+                Maks. 50 berkas teks UTF-8, total {cfg.limitKB} KiB setelah diekstrak. Pilihan baru
+                mengganti kode di bawah.
               </span>
               <input
                 aria-label="Pilih berkas"
@@ -305,7 +327,8 @@ function Editor({ session, done, notify }) {
               <h2>{form.title}</h2>
               <p style={{ overflowWrap: 'anywhere' }}>{form.description}</p>
               <p className="fine">
-                {form.category} · {form.language} · {form.license} · {form.files.length} berkas
+                {categoryName(cfg, form.category)} · {form.language} · {form.license} ·{' '}
+                {form.files.length} berkas
               </p>
             </div>
             <Guide entry={form} notify={notify} />
@@ -349,7 +372,9 @@ function Editor({ session, done, notify }) {
                 : step < 3
                   ? 'Lanjut'
                   : user?.instant
-                    ? 'Terbitkan skrip'
+                    ? existing
+                      ? 'Simpan perubahan'
+                      : 'Terbitkan skrip'
                     : 'Kirim untuk ditinjau'}
             </button>
           )}
@@ -358,74 +383,35 @@ function Editor({ session, done, notify }) {
     </div>
   )
 }
-function Manage({ tab, notify, changed, version, publicRows }) {
-  const [entries, setEntries] = useState(null)
+function Mine({ session, notify, changed, edit, version }) {
+  const [rows, setRows] = useState(null)
   const [error, setError] = useState('')
-  const [selected, setSelected] = useState(null)
   const [busy, setBusy] = useState(false)
-  const [reload, setReload] = useState(0)
-  const [published, setPublished] = useState(false)
-  const [keyword, setKeyword] = useState('')
-  const review = tab === 'review' && !published
-  const rows = published
-    ? publicRows
-        .filter((row) => (row.title + ' ' + row.author).toLowerCase().includes(keyword.toLowerCase()))
-        .map((row) => ({ ...row, state: 'public' }))
-    : entries
   const [target, setTarget] = useState('')
+  const [reload, setReload] = useState(0)
   useEffect(() => {
-    let active = true
-    setEntries(null)
-    setError('')
-    call(tab)
+    let ok = true
+    call('mine')
       .then((r) => {
-        if (active) setEntries(r.items)
+        if (ok) setRows(r.items)
       })
       .catch((e) => {
-        if (active) setError(e.message)
+        if (ok) setError(e.message)
       })
     return () => {
-      active = false
+      ok = false
     }
-  }, [tab, reload, version])
-  async function inspect(row) {
-    if (busy) return
-    setError('')
-    setTarget('')
-    if (row.id === selected?.id) {
-      setSelected(null)
-      return
-    }
-    setBusy(true)
-    try {
-      setSelected(await call('inspect', null, row.id))
-    } catch (e) {
-      setError(e.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-  async function act(row, state) {
-    if (busy) return
+  }, [version, reload])
+  async function action(row, remove) {
     setBusy(true)
     setError('')
     try {
-      const updated = await call(state === 'delete' ? 'delete' : 'moderate', {
-        id: row.id,
-        stamp: row.stamp,
-        state,
-      })
-      changed(updated)
-      setTarget('')
-      setSelected(null)
-      setReload((v) => v + 1)
-      notify(
-        state === 'delete'
-          ? 'Skrip dihapus'
-          : state === 'public'
-            ? 'Skrip diterbitkan'
-            : 'Kiriman ditolak',
-      )
+      if (remove) {
+        const result = await call('delete', { id: row.id, stamp: row.stamp })
+        setRows((old) => old.filter((x) => x.id !== row.id))
+        changed(result)
+        notify('Skrip dihapus')
+      } else edit(await call('inspect', null, row.id))
     } catch (e) {
       setError(e.message)
     } finally {
@@ -434,120 +420,75 @@ function Manage({ tab, notify, changed, version, publicRows }) {
   }
   return (
     <div className="formbody stack">
-      {tab === 'review' && (
-        <div className="stage">
-          {['Antrean', 'Sudah terbit'].map((label, i) => (
-            <button
-              key={label}
-              aria-current={published === !!i ? 'step' : undefined}
-              onClick={() => {
-                setSelected(null)
-                setTarget('')
-                setPublished(!!i)
-                setError('')
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
-      {published && (
-        <label className="field">
-          Cari di katalog publik
-          <input
-            value={keyword}
-            placeholder="Judul atau kreator"
-            onChange={(e) => setKeyword(e.target.value)}
-          />
-        </label>
-      )}
       {error && (
-        <div className="warning" role="alert">
-          {error} <button onClick={() => setReload((n) => n + 1)}>Coba lagi</button>
+        <div className="warning">
+          {error}{' '}
+          <button
+            onClick={() => {
+              setError('')
+              setReload((n) => n + 1)
+            }}
+          >
+            Muat ulang
+          </button>
         </div>
       )}
-      {!rows && !error && <p className="wait">Membuka daftar…</p>}
-      {published && rows.length === 0 && <p>Belum ada skrip yang cocok.</p>}
-      {!published && rows && !rows.length && (
-        <div className="empty">
-          <h2>{review ? 'Antrean kosong' : 'Belum ada kiriman'}</h2>
-          <p>
-            {review
-              ? 'Semua skrip sudah ditinjau.'
-              : 'Buka tab Skrip baru untuk mengirim karya pertamamu.'}
-          </p>
-        </div>
-      )}
+      {!rows && !error && <p>Memuat kiriman…</p>}
+      {rows?.length === 0 && <p>Belum ada kiriman. Pilih Skrip baru untuk berkontribusi.</p>}
       {rows?.map((r) => (
-        <div key={r.id} className="reviewrow">
+        <div className="reviewrow" key={r.id}>
           <div className="rowTop">
             <div>
               <h3>{r.title}</h3>
               <p className="small">
-                {r.author} · {statusName[r.state]} ·{' '}
-                {new Date(r.stamp).toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta' })}
+                {states[r.state]} · {categoryName(session.site || defaults, r.category)}
               </p>
             </div>
             <div className="choice">
-              <button className="button" disabled={busy} onClick={() => inspect(r)}>
-                {selected?.id === r.id ? 'Tutup' : 'Periksa'}
-              </button>
               {r.state === 'public' && (
-                <a className="button" href={'#skrip/' + r.id}>
+                <a href={'#skrip/' + r.id} className="button">
                   Buka
                 </a>
               )}
-              {!review && (
-                <button
-                  className="icon danger"
-                  aria-label={'Hapus ' + r.title}
-                  onClick={() => setTarget(r.id)}
-                >
-                  <Trash2 size={17} />
-                </button>
-              )}
+              <button className="button" disabled={busy} onClick={() => action(r, false)}>
+                Edit
+              </button>
+              <button
+                className="icon danger"
+                title="Hapus"
+                aria-label={'Hapus ' + r.title}
+                onClick={() => setTarget(r.id)}
+              >
+                <Trash2 size={18} />
+              </button>
             </div>
           </div>
+          {r.note && (
+            <p className="info" style={{ marginTop: 12 }}>
+              Catatan moderator — {r.note}
+            </p>
+          )}
           {target === r.id && (
             <div className="stack" style={{ marginTop: 16 }}>
-              <p>Hapus skrip beserta seluruh kodenya? Tindakan ini permanen.</p>
-              <div className="actions">
+              <p>Hapus skrip dan seluruh berkasnya secara permanen?</p>
+              <div className="choice">
                 <button className="button" onClick={() => setTarget('')}>
                   Batal
                 </button>
-                <button className="button danger" disabled={busy} onClick={() => act(r, 'delete')}>
+                <button className="button danger" disabled={busy} onClick={() => action(r, true)}>
                   Ya, hapus
                 </button>
               </div>
             </div>
-          )}
-          {selected?.id === r.id && (
-            <>
-              <p style={{ overflowWrap: 'anywhere', marginTop: 14 }}>{r.description}</p>
-              <p className="small">
-                {r.category} · {r.language} · {r.license}
-              </p>
-              <Guide entry={selected} notify={notify} />
-              {review && (
-                <div className="actions" style={{ marginTop: 20 }}>
-                  <button className="button main" disabled={busy} onClick={() => act(r, 'public')}>
-                    Setujui dan terbitkan
-                  </button>
-                  <button className="button danger" disabled={busy} onClick={() => act(r, 'rejected')}>
-                    Tolak
-                  </button>
-                </div>
-              )}
-            </>
           )}
         </div>
       ))}
     </div>
   )
 }
-export default function Upload({ path, notify, changed, entries }) {
+export default function Upload({ path, notify, changed }) {
   const [session, setSession] = useState(null)
+  const [editing, setEditing] = useState(null)
   const [tab, setTab] = useState('new')
   const [error, setError] = useState('')
   const [last, setLast] = useState(null)
@@ -569,6 +510,7 @@ export default function Upload({ path, notify, changed, entries }) {
   function done(row) {
     changed(row)
     setLast(row)
+    setEditing(null)
     setTab('mine')
     window.scrollTo(0, 0)
   }
@@ -595,7 +537,13 @@ export default function Upload({ path, notify, changed, entries }) {
         {user && (
           <div className="account">
             <Avatar name={user.name} />
-            {user.name}
+            {user.name} · {roles[user.role]}
+            {user.admin && (
+              <a className="button" href="/admin">
+                <ShieldCheck size={16} />
+                Dashboard
+              </a>
+            )}
             {logout && (
               <button onClick={signout} className="textlink">
                 Keluar
@@ -612,7 +560,9 @@ export default function Upload({ path, notify, changed, entries }) {
       )}
       {last && (
         <div className="info">
-          {last.state === 'public' ? (
+          {last.state !== 'pending' && last.state !== 'public' ? (
+            'Perubahan disimpan.'
+          ) : last.state === 'public' ? (
             <>
               Skrip sudah terbit.{' '}
               <a className="textlink" href={'#skrip/' + last.id}>
@@ -629,14 +579,15 @@ export default function Upload({ path, notify, changed, entries }) {
           <LoaderCircle className="spin" />
           Membuka formulir…
         </div>
+      ) : session?.user?.status && session.user.status !== 'active' ? (
+        <p className="warning">Akses kontribusi akunmu dinonaktifkan oleh moderator.</p>
       ) : (
         session && (
           <div className="formpanel panel">
             <div className="tabs">
               {[
-                ['new', 'Skrip baru', FileCode2],
+                ['new', editing ? 'Edit skrip' : 'Skrip baru', FileCode2],
                 ...(user ? [['mine', 'Skrip saya', FolderOpen]] : []),
-                ...(user?.admin ? [['review', 'Moderasi', ShieldCheck]] : []),
               ].map(([key, title, Icon]) => (
                 <button
                   key={key}
@@ -652,10 +603,35 @@ export default function Upload({ path, notify, changed, entries }) {
               ))}
             </div>
             <div hidden={tab !== 'new'}>
-              <Editor key={last?.id || 'new'} {...{ session, done, notify }} />
+              {editing && (
+                <button
+                  className="textlink"
+                  style={{ marginTop: 20 }}
+                  onClick={() => {
+                    setEditing(null)
+                    setTab('mine')
+                  }}
+                >
+                  Batalkan edit
+                </button>
+              )}
+              <Editor
+                key={editing?.id || last?.id || 'new'}
+                existing={editing}
+                {...{ session, done, notify }}
+              />
             </div>
             {tab !== 'new' && (
-              <Manage key={tab} {...{ tab, notify, changed }} version={last?.id} publicRows={entries} />
+              <Mine
+                {...{ session, notify, changed }}
+                edit={(item) => {
+                  setEditing(item)
+                  setTab('new')
+                  setLast(null)
+                  window.scrollTo(0, 0)
+                }}
+                version={last?.id}
+              />
             )}
           </div>
         )

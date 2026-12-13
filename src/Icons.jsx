@@ -16,6 +16,7 @@ export function Glyph({ name, size = 18, large = false }) {
     Tools: large ? SquareTerminal : Wrench,
     Lainnya: large ? CodeXml : Ellipsis,
   }[name]
+  if (!Object.hasOwn(covers, name) && name !== 'Semua') return <CodeXml aria-hidden="true" size={size} />
   if (C) return <C aria-hidden="true" size={size} strokeWidth={large ? 2.6 : 1.9} />
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" fill="currentColor">

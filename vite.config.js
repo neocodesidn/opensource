@@ -8,6 +8,10 @@ export default defineConfig({
       apply: 'serve',
       async configureServer(server) {
         const { middleware } = await import('./server/local.js')
+        server.middlewares.use((req, res, next) => {
+          if (['/admin', '/admin/'].includes(req.url.split('?')[0])) req.url = '/admin.html'
+          next()
+        })
         server.middlewares.use('/api/catalog', middleware)
       },
     },

@@ -33,7 +33,7 @@ export const docs = [
   ['usage', 'Cara pakai', 'Perintah menjalankan program, contoh masukan, dan hasilnya.'],
   ['help', 'Masalah umum', 'Tuliskan gejala dan langkah perbaikannya.'],
 ]
-export const maxBytes = 512 * 1024
+export const maxBytes = 1024 * 1024
 export const allowed =
   /\.(?:jsx?|tsx?|[cm]js|m?ts|py|php|html?|css|scss|vue|svelte|go|rs|java|c|cpp|h|cs|rb|dart|kt|lua|sh|sql|json|toml|txt|md|ya?ml|env\.example)$/i
 export function checkPath(path) {
@@ -70,13 +70,13 @@ export function checkFiles(files) {
     if (typeof f.text !== 'string' || /[\0\ufffd]/.test(f.text))
       throw Error('Berkas harus berupa teks UTF-8.')
     if ((bytes += new TextEncoder().encode(f.text).length) > maxBytes)
-      throw Error('Total kode melebihi 512 KiB.')
+      throw Error('Total kode melebihi 1 MiB.')
     return { path: f.path, text: f.text }
   })
   if (!out.some((f) => f.text.trim())) throw Error('Kode masih kosong.')
   return out
 }
-export function validate(data) {
+export function validate(data, options = categories, limitKB = 512) {
   const field = (key, label, min, max) => {
     const s = typeof data?.[key] === 'string' ? data[key].trim() : ''
     if (s.length < min || s.length > max || s.includes('\0'))
@@ -90,12 +90,14 @@ export function validate(data) {
   const info = {
     title: field('title', 'Judul', 3, 75),
     description: field('description', 'Deskripsi', 20, 180),
-    category: pick('category', 'kategori', categories),
+    category: pick('category', 'kategori', options),
     language: pick('language', 'bahasa', languages),
     license: pick('license', 'lisensi', licenses),
   }
   const guide = Object.fromEntries(docs.map(([k, t]) => [k, field(k, t, 10, 6000)]))
   const files = checkFiles(data.files)
+  if (files.reduce((n, f) => n + new TextEncoder().encode(f.text).length, 0) > limitKB * 1024)
+    throw Error('Total kode melebihi batas ' + limitKB + ' KiB.')
   return { info, content: { ...guide, files } }
 }
 export function findScripts(rows, term, filter, sort) {
@@ -115,7 +117,7 @@ export function findScripts(rows, term, filter, sort) {
     .map((word) => aliases.get(word) || word)
   const result = rows.filter((x) => {
     if (filter !== 'Semua' && x.category !== filter) return false
-    const s = [x.title, x.description, x.category, x.language, x.author, x.license]
+    const s = [x.title, x.description, x.label, x.category, x.language, x.author, x.license]
       .join(' ')
       .toLowerCase()
     return keys.every((k) => s.includes(k))

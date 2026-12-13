@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { PGlite } from '@electric-sql/pglite'
 import { readFile } from 'node:fs/promises'
 import { parameterized } from '../server/neon.js'
+import { migrateLocal } from '../server/migrate-local.js'
 import { catalog, list } from '../server/catalog.js'
 import { samples } from '../src/samples.js'
 import { examples } from '../src/examples.js'
@@ -58,6 +59,29 @@ for (const engine of ['PostgreSQL lokal', 'SQLite lokal']) {
       assert.equal(r.status, status, JSON.stringify(data).slice(0, 280))
       return data
     }
+    await t.test('Migrasi skema lama mempertahankan isi dan mendukung penarikan publikasi', async () => {
+      const old = schema.split('CREATE TABLE IF NOT EXISTS audit_log')[0].replace(",'hidden'", '')
+      await db.exec('DROP TABLE entries;' + old)
+      const seed = [
+        '22222222-2222-4222-a222-222222222222',
+        '77',
+        'public',
+        '2026-01-01T00:00:00.000Z',
+        JSON.stringify({ title: 'Skrip sebelum migrasi', author: 'PenggunaLama', category: 'Website' }),
+        JSON.stringify({ files: input.files }),
+      ]
+      await query('INSERT INTO entries (id,owner,state,stamp,summary,body) VALUES (?,?,?,?,?,?)', seed)
+      if (engine === 'PostgreSQL lokal') {
+        await db.exec(schema)
+        await db.exec(await readFile(new URL('../upgrade-v1.sql', import.meta.url), 'utf8'))
+      } else migrateLocal(db, schema)
+      const row = await run(200, 'detail', null, null, seed[0])
+      assert.equal(row.title, 'Skrip sebelum migrasi')
+      assert.deepEqual(row.files, input.files)
+      const hidden = await run(200, 'moderate', admin, { ...row, state: 'hidden' })
+      assert.equal(hidden.state, 'hidden')
+      await run(200, 'delete', admin, hidden)
+    })
     let draft, approved
     await t.test('Anonim tidak bisa mengirim, asal berbeda dan lisensi tak valid ditolak', async () => {
       await run(401, 'submit', null, input)
@@ -113,7 +137,7 @@ for (const engine of ['PostgreSQL lokal', 'SQLite lokal']) {
     })
     await t.test('Penolakan tidak membuat kode publik dan penulis bisa menghapus miliknya', async () => {
       const next = await run(201, 'submit', other, input)
-      await run(200, 'moderate', admin, { ...next, state: 'rejected' })
+      await run(200, 'moderate', admin, { ...next, state: 'rejected', note: 'Panduan kurang lengkap.' })
       await run(404, 'detail', null, null, next.id)
       await run(409, 'delete', other, approved)
       await run(200, 'delete', creator, approved)
@@ -130,11 +154,164 @@ for (const engine of ['PostgreSQL lokal', 'SQLite lokal']) {
       assert.equal(rows[0].title, title)
       await run(400, 'list', null, null, 'cursor-keliru')
     })
-    await t.test('Mode pratinjau privat tetap memeriksa pemilik', async () => {
+    await t.test('Parameter lama tidak melewati moderasi atau pemeriksaan pemilik', async () => {
       const r = await run(201, 'submit', creator, input, '', {}, true)
-      assert.equal(r.state, 'public')
+      assert.equal(r.state, 'pending')
       await run(409, 'delete', other, r)
       await run(200, 'delete', creator, r)
+    })
+    const owner = { id: '10', name: 'Neo', owner: true, admin: true }
+    const me = async (u) => (await run(200, 'me', u)).user
+    const panel = () => run(200, 'panel', owner)
+    const siteCfg = async () => (await panel()).site
+    await t.test('Panel bersifat privat, hanya Owner yang bisa mengubah peran', async () => {
+      await run(401, 'panel')
+      await run(403, 'panel', other)
+      await run(403, 'admin-list', creator)
+      const p = await panel()
+      assert.equal(p.user.role, 'owner')
+      assert.match((await req('panel', owner)).headers.get('cache-control'), /private, no-store/)
+      const a = await me(other)
+      const change = { id: a.id, stamp: a.stamp, op: 'role', role: 'admin' }
+      await run(403, 'member', admin, change)
+      await run(403, 'member', other, change)
+      await run(403, 'member', owner, { ...change, id: owner.id })
+      const promoted = await run(200, 'member', owner, change)
+      assert.equal((await run(200, 'panel', other)).user.role, 'admin')
+      await run(403, 'member', other, {
+        id: admin.id,
+        op: 'status',
+        status: 'blocked',
+        note: 'Hal ini harus ditolak.',
+      })
+      await run(409, 'member', owner, change)
+      await run(200, 'member', owner, { ...change, role: 'creator', stamp: promoted.stamp })
+      await run(403, 'panel', other)
+      const adminRow = await me(admin)
+      const revoked = await run(200, 'member', owner, { ...adminRow, op: 'role', role: 'creator' })
+      await run(403, 'panel', admin)
+      await run(200, 'member', owner, { ...revoked, op: 'role', role: 'admin' })
+      await run(200, 'panel', admin)
+    })
+    await t.test('Verifikasi, penangguhan, blokir dan pemulihan membatasi akses ke data', async () => {
+      const d = await run(201, 'submit', creator, input)
+      const pub = await run(200, 'moderate', admin, { ...d, state: 'public' })
+      let c = await me(creator)
+      c = await run(200, 'member', admin, { ...c, op: 'verify', verified: true })
+      const detail = () => run(200, 'detail', null, null, d.id)
+      assert.ok((await detail()).verified)
+      await run(400, 'member', admin, { ...c, op: 'status', status: 'suspended' })
+      c = await run(200, 'member', admin, {
+        ...c,
+        op: 'status',
+        status: 'suspended',
+        note: 'Sedang diperiksa',
+      })
+      await run(403, 'submit', creator, input)
+      await run(403, 'delete', creator, pub)
+      await detail()
+      c = await run(200, 'member', admin, {
+        ...c,
+        op: 'status',
+        status: 'blocked',
+        note: 'Pelanggaran berulang',
+      })
+      await run(404, 'detail', null, null, d.id)
+      assert.ok(!(await run(200, 'list')).items.some((x) => x.id === d.id))
+      await run(200, 'member', admin, { ...c, op: 'status', status: 'active' })
+      await detail()
+      await run(200, 'delete', creator, pub)
+    })
+    await t.test('Tinjau, tolak dengan alasan, sunting, tarik dan terbitkan ulang', async () => {
+      let d = await run(201, 'submit', creator, input)
+      await run(400, 'moderate', admin, { ...d, state: 'rejected' })
+      d = await run(200, 'moderate', admin, {
+        ...d,
+        state: 'rejected',
+        note: 'Lengkapi contoh penggunaan.',
+      })
+      assert.equal((await run(200, 'mine', creator)).items.find((x) => x.id === d.id).note, d.note)
+      d = await run(200, 'moderate', admin, { ...d, state: 'pending' })
+      d = await run(200, 'moderate', admin, { ...d, state: 'public' })
+      await run(409, 'edit', other, { ...input, ...d })
+      d = await run(200, 'edit', admin, { ...input, ...d, title: 'Contoh hasil suntingan' })
+      assert.equal(d.author, creator.name)
+      assert.equal(d.state, 'public')
+      d = await run(200, 'moderate', admin, { ...d, state: 'hidden', note: 'Tinjau lisensi.' })
+      await run(404, 'detail', null, null, d.id)
+      d = await run(200, 'moderate', admin, { ...d, state: 'public' })
+      const pub = await run(200, 'detail', null, null, d.id)
+      assert.ok(!pub.note && !pub.account && !pub.state)
+      d = await run(200, 'edit', creator, { ...input, ...d })
+      assert.equal(d.state, 'pending')
+      await run(404, 'detail', null, null, d.id)
+      await run(200, 'delete', admin, d)
+    })
+    await t.test('Kategori baru, ganti nama, arsip dan perubahan serentak', async () => {
+      const add = { name: 'Bot LINE', stamp: (await siteCfg()).stamp }
+      await run(403, 'category', creator, add)
+      let cfg = await run(200, 'category', admin, add)
+      await run(409, 'category', admin, { ...add, name: 'BARU' })
+      let c = cfg.categories.at(-1)
+      const d = await run(201, 'submit', admin, { ...input, category: c.key })
+      cfg = await run(200, 'category', admin, { ...c, name: 'LINE', active: false, stamp: cfg.stamp })
+      await run(400, 'submit', creator, { ...input, category: c.key })
+      assert.equal(cfg.categories.at(-1).key, c.key)
+      assert.equal((await run(200, 'detail', null, null, d.id)).category, c.key)
+      await run(200, 'delete', admin, d)
+    })
+    await t.test('Laporan pengguna buka, cegah duplikat, tutup dan cek log', async () => {
+      const id = samples[0].id
+      const report = { id, reason: 'Kode contoh tidak bisa dijalankan.' }
+      await run(401, 'report', null, report)
+      await run(400, 'report', creator, { ...report, reason: 'singkat' })
+      await run(201, 'report', creator, report)
+      await run(409, 'report', creator, report)
+      const row = (await panel()).reports[0]
+      const update = { id: row.id, stamp: row.stamp, state: 'resolved', note: 'Sudah diperiksa.' }
+      await run(403, 'resolve', creator, update)
+      await run(400, 'resolve', admin, { ...update, note: '' })
+      await run(200, 'resolve', admin, update)
+      await run(409, 'resolve', admin, update)
+      const out = await panel()
+      assert.equal(out.reports[0].state, 'resolved')
+      assert.ok(out.logs.find((x) => x.note === update.note && x.actor === admin.name))
+      assert.ok(!JSON.stringify(await run(200, 'list')).includes(report.reason))
+    })
+    await t.test('Pengunjung unik per hari, unduhan berulang dan contoh tersembunyi', async () => {
+      const hit = { kind: 'visit', id: crypto.randomUUID() }
+      const id = samples[0].id
+      for (let i = 0; i < 2; i++) {
+        await run(200, 'event', null, hit)
+        await run(200, 'event', null, { kind: 'download', id })
+      }
+      const p = await panel()
+      assert.equal(Number(p.stats.find((x) => x.kind === 'visit').hits), 1)
+      assert.equal(Number(p.counts.find((x) => x.target === id).hits), 2)
+      let cfg = await run(200, 'sample', admin, { stamp: p.site.stamp, visible: false, id })
+      assert.ok((await run(200, 'list')).site.off.includes(id))
+      await run(404, 'event', null, { kind: 'download', id })
+      await run(200, 'sample', admin, { stamp: cfg.stamp, visible: true, id })
+    })
+    await t.test('Pengaturan khusus Owner, batas unggah dan mode perawatan', async () => {
+      const cfg = await siteCfg()
+      await run(403, 'settings', admin, cfg)
+      await run(400, 'settings', owner, { ...cfg, limitKB: 1025 })
+      await run(400, 'settings', owner, { ...cfg, logo: 'javascript:bad' })
+      const limited = await run(200, 'settings', owner, { ...cfg, name: 'Nama Uji', limitKB: 16 })
+      await run(400, 'submit', creator, {
+        ...input,
+        files: [{ path: 'index.js', text: 'a'.repeat(16385) }],
+      })
+      const m = await run(200, 'settings', owner, { ...limited, maintenance: true })
+      const frozen = await run(200, 'list')
+      assert.equal(frozen.items.length, 0)
+      assert.equal(frozen.site.name, 'Nama Uji')
+      await run(503, 'submit', creator, input)
+      await run(503, 'detail', null, null, draft.id)
+      await run(200, 'panel', admin)
+      await run(200, 'settings', owner, { ...cfg, stamp: m.stamp })
+      assert.ok((await run(200, 'list')).items.length)
     })
     await t.test('Pembatasan jumlah kontribusi tertunda', async () => {
       for (let i = 0; i < 10; i++) await run(201, 'submit', creator, input)

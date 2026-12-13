@@ -16,6 +16,7 @@ function read(req, name) {
 export function auth(env) {
   const { SITE_URL, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, SESSION_SECRET, ADMIN_GITHUB_IDS } = env
   const origin = SITE_URL && URL.canParse(SITE_URL) ? new URL(SITE_URL).origin : null
+  const ownerId = /^[1-9]\d*$/.test(env.OWNER_GITHUB_ID || '') ? env.OWNER_GITHUB_ID : null
   const admins = (ADMIN_GITHUB_IDS || '')
     .split(',')
     .map((s) => s.trim())
@@ -25,7 +26,7 @@ export function auth(env) {
     GITHUB_CLIENT_ID &&
     GITHUB_CLIENT_SECRET &&
     SESSION_SECRET?.length >= 32 &&
-    admins.length > 0
+    (!!ownerId || admins.length > 0)
   const sign = (raw) => createHmac('sha256', SESSION_SECRET).update(raw).digest('base64url')
   const seal = (data) => {
     const raw = Buffer.from(JSON.stringify(data)).toString('base64url')
@@ -44,7 +45,14 @@ export function auth(env) {
   const identity = (req) => {
     const data = open(read(req, 'session'))
     const user =
-      data?.type === 'account' ? { id: data.id, name: data.name, admin: admins.includes(data.id) } : null
+      data?.type === 'account'
+        ? {
+            id: data.id,
+            name: data.name,
+            admin: admins.includes(data.id) || data.id === ownerId,
+            ...(data.id === ownerId ? { owner: true } : {}),
+          }
+        : null
     return {
       user,
       provider: 'GitHub',
@@ -75,6 +83,9 @@ export function auth(env) {
     }
     if (req.method !== 'GET') return new Response(null, { status: 405, headers: noStore })
     if (url.searchParams.get('mode') === 'login') {
+      const to = url.searchParams.get('return') || ''
+      const destination =
+        to === 'admin' ? '/admin' : /^skrip\/[a-zA-Z0-9-]{1,75}$/.test(to) ? '/#' + to : '/#unggah'
       const state = random(),
         verifier = random()
       const target = new URL('https://github.com/login/oauth/authorize')
@@ -87,7 +98,11 @@ export function auth(env) {
       })
       return redirect(
         target.href,
-        cookie('flow', seal({ type: 'flow', state, verifier, exp: Date.now() + 600000 }), 600),
+        cookie(
+          'flow',
+          seal({ type: 'flow', destination, state, verifier, exp: Date.now() + 600000 }),
+          600,
+        ),
       )
     }
     const flow = open(read(req, 'flow'))
@@ -125,7 +140,10 @@ export function auth(env) {
         name: account.login,
         exp: Date.now() + 8 * 3600000,
       })
-      const res = redirect(origin + '/#unggah', cookie('session', session, 8 * 3600))
+      const res = redirect(
+        origin + (flow.destination || '/#unggah'),
+        cookie('session', session, 8 * 3600),
+      )
       res.headers.append('Set-Cookie', cookie('flow', '', 0))
       return res
     } catch {

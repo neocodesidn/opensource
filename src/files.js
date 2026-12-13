@@ -17,14 +17,14 @@ export async function readFiles(selection) {
             'Berkas tidak didukung di dalam ZIP. Hanya sertakan kode sumber, tanpa .env, aset biner, .git, atau node_modules.',
           )
         if (++count > 50 || (size += x.originalSize) > maxBytes)
-          throw Error('Isi ZIP melebihi batas 50 berkas atau 512 KiB.')
+          throw Error('Isi ZIP melebihi batas 50 berkas atau 1 MiB.')
         return true
       },
     })
     return checkFiles(Object.entries(entries).map(([path, bytes]) => ({ path, text: decode(bytes) })))
   }
   if (sources.length > 50 || sources.reduce((n, f) => n + f.size, 0) > maxBytes)
-    throw Error('Pilih maksimal 50 berkas dengan total 512 KiB.')
+    throw Error('Pilih maksimal 50 berkas dengan total 1 MiB.')
   return checkFiles(
     await Promise.all(sources.map(async (f) => ({ path: f.name, text: decode(await f.arrayBuffer()) }))),
   )

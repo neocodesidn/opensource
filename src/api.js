@@ -17,7 +17,8 @@ export async function call(mode, data, value = '') {
   } catch {
     throw Error('Server tidak merespons. Coba lagi sebentar.')
   }
-  if (!response.ok) throw Error(json.error || 'Permintaan gagal. Coba lagi.')
+  if (!response.ok)
+    throw Object.assign(Error(json.error || 'Permintaan gagal. Coba lagi.'), { status: response.status })
   return json
 }
 async function fetchEntry(item) {
@@ -32,6 +33,7 @@ async function fetchEntry(item) {
 // detail dapat memakai respons yang sama tanpa menulis kode ke localStorage.
 const details = new Map()
 export function getEntry(item) {
+  if (item.demo) return fetchEntry(item)
   const old = details.get(item.id)
   if (old && old.until > Date.now()) return old.value
   const value = fetchEntry(item).catch((err) => {
